@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -47,14 +48,20 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
   static const String _bucketName = 'evidencias_inventario';
   static const String _prefsResponsablesKey = 'lista_responsables_inventario';
   static const String _prefsUnidadesKey = 'lista_unidades_inventario';
+  static const String _prefsCatalogoCacheKey = 'cache_catalogo_inventario';
+  static const String _prefsMovimientosCacheKey = 'cache_movimientos_inventario';
+  static const String _prefsPendientesKey = 'cola_pendientes_inventario';
 
   int _indiceTab = 0;
   bool _cargando = true;
+  bool _sincronizando = false;
+  bool _modoOffline = false;
   String? _error;
   String _filtroTexto = '';
 
   var _catalogo = [];
   var _movimientos = [];
+  var _pendientesSync = [];
 
   List<String> _responsables = ['Jaiver'];
   List<String> _unidades = [
@@ -69,8 +76,7 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
   @override
   void initState() {
     super.initState();
-    _cargarPreferenciasLocales();
-    _cargarTodo();
+    _inicializar();
     _busquedaController.addListener(() {
       setState(() {
         _filtroTexto = _busquedaController.text.trim().toLowerCase();
@@ -82,6 +88,12 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
   void dispose() {
     _busquedaController.dispose();
     super.dispose();
+  }
+
+  Future<void> _inicializar() async {
+    await _cargarPreferenciasLocales();
+    await _cargarPendientes();
+    await _cargarTodo();
   }
 
   Future<void> _cargarPreferenciasLocales() async {
@@ -114,6 +126,36 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
     await prefs.setStringList(_prefsUnidadesKey, _unidades);
   }
 
+  Future<void> _guardarCacheLocal({
+    required var catalogo,
+    required var movimientos,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefsCatalogoCacheKey, jsonEncode(catalogo));
+    await prefs.setString(_prefsMovimientosCacheKey, jsonEncode(movimientos));
+  }
+
+  Future<List> _leerListaCache(String clave) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(clave);
+    if (raw == null || raw.isEmpty) return [];
+    final decoded = jsonDecode(raw) as List;
+    return decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  }
+
+  Future<void> _guardarPendientes() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefsPendientesKey, jsonEncode(_pendientesSync));
+  }
+
+  Future<void> _cargarPendientes() async {
+    final lista = await _leerListaCache(_prefsPendientesKey);
+    if (!mounted) return;
+    setState(() {
+      _pendientesSync = lista;
+    });
+  }
+
   Future<void> _cargarTodo() async {
     setState(() {
       _cargando = true;
@@ -121,28 +163,49 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
     });
 
     try {
-      final resCatalogo = await _supabase
+      if (_pendientesSync.isNotEmpty) {
+        await _sincronizarPendientes(silencioso: true, recargarAlFinal: false);
+      }
+
+      final resCatalogoRaw = await _supabase
           .from('catalogo_materiales')
           .select()
           .order('material', ascending: true);
 
-      final resMovimientos = await _supabase
+      final resMovimientosRaw = await _supabase
           .from('movimientos_inventario')
           .select()
           .order('id', ascending: false)
           .limit(50);
 
+      final catalogoOnline = List.from(resCatalogoRaw);
+      final movimientosOnline = List.from(resMovimientosRaw);
+
+      await _guardarCacheLocal(
+        catalogo: catalogoOnline,
+        movimientos: movimientosOnline,
+      );
+
       if (!mounted) return;
       setState(() {
-        _catalogo = resCatalogo;
-        _movimientos = resMovimientos;
+        _catalogo = catalogoOnline;
+        _movimientos = movimientosOnline;
+        _modoOffline = false;
         _cargando = false;
       });
     } catch (e) {
+      final cacheCat = await _leerListaCache(_prefsCatalogoCacheKey);
+      final cacheMov = await _leerListaCache(_prefsMovimientosCacheKey);
+
       if (!mounted) return;
       setState(() {
-        _error = 'Error cargando datos: $e';
+        _catalogo = cacheCat;
+        _movimientos = cacheMov;
+        _modoOffline = true;
         _cargando = false;
+        if (cacheCat.isEmpty && cacheMov.isEmpty && _pendientesSync.isEmpty) {
+          _error = 'Sin conexión y sin datos guardados en el teléfono: $e';
+        }
       });
     }
   }
@@ -167,6 +230,132 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
         );
 
     return _supabase.storage.from(_bucketName).getPublicUrl(nombreArchivo);
+  }
+
+  Future<void> _encolarMovimientoOffline({
+    required String material,
+    required String tipo,
+    required double cantidad,
+    required String unidad,
+    String? rutaDestino,
+    String? responsable,
+    String? observacion,
+    String? fotoRegistroPath,
+    String? fotoMaterialPath,
+    String? imagenMaterialActual,
+  }) async {
+    final pendiente = <String, dynamic>{
+      'id_local': DateTime.now().millisecondsSinceEpoch.toString(),
+      'creado_en': DateTime.now().toIso8601String(),
+      'material': material,
+      'tipo': tipo,
+      'cantidad': cantidad,
+      'unidad': unidad,
+      'ruta_destino': rutaDestino,
+      'responsable': responsable,
+      'observacion': observacion,
+      'foto_registro_path': fotoRegistroPath,
+      'foto_material_path': fotoMaterialPath,
+      'imagen_material_actual': imagenMaterialActual,
+    };
+
+    setState(() {
+      _pendientesSync.add(pendiente);
+      _modoOffline = true;
+      _cargando = false;
+      _error = null;
+    });
+    await _guardarPendientes();
+  }
+
+  Future<void> _sincronizarPendientes({
+    bool silencioso = false,
+    bool recargarAlFinal = true,
+  }) async {
+    if (_sincronizando || _pendientesSync.isEmpty) return;
+
+    setState(() => _sincronizando = true);
+    final restantes = [];
+    var enviados = 0;
+
+    for (final item in List.from(_pendientesSync)) {
+      try {
+        String? urlRegistro;
+        final rutaFotoReg = item['foto_registro_path']?.toString();
+        if (rutaFotoReg != null && rutaFotoReg.isNotEmpty) {
+          final file = File(rutaFotoReg);
+          if (await file.exists()) {
+            urlRegistro = await _subirImagenStorage(
+              archivo: XFile(rutaFotoReg),
+              carpeta: 'movimientos',
+            );
+          }
+        }
+
+        String? urlMaterial = item['imagen_material_actual']?.toString();
+        final rutaFotoMat = item['foto_material_path']?.toString();
+        if (rutaFotoMat != null && rutaFotoMat.isNotEmpty) {
+          final file = File(rutaFotoMat);
+          if (await file.exists()) {
+            urlMaterial = await _subirImagenStorage(
+              archivo: XFile(rutaFotoMat),
+              carpeta: 'materiales',
+            );
+          }
+        }
+
+        await _supabase.from('movimientos_inventario').insert({
+          'material': item['material'],
+          'tipo': item['tipo'],
+          'cantidad': item['cantidad'],
+          'unidad': item['unidad'],
+          'ruta_destino': item['ruta_destino'],
+          'responsable': item['responsable'],
+          'observacion': item['observacion'],
+          'imagen_url': urlRegistro,
+        });
+
+        final materialNombre = item['material']?.toString() ?? '';
+        if (materialNombre.isNotEmpty &&
+            urlMaterial != null &&
+            urlMaterial.isNotEmpty) {
+          await _supabase
+              .from('catalogo_materiales')
+              .update({'imagen_url': urlMaterial})
+              .eq('material', materialNombre);
+        }
+
+        enviados++;
+      } catch (_) {
+        restantes.add(item);
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _pendientesSync = restantes;
+      _sincronizando = false;
+      if (restantes.isEmpty) {
+        _modoOffline = false;
+      }
+    });
+    await _guardarPendientes();
+
+    if (enviados > 0 && recargarAlFinal) {
+      await _cargarTodo();
+    }
+
+    if (!silencioso && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            restantes.isEmpty
+                ? 'Sincronización completa ($enviados enviados).'
+                : 'Enviados: $enviados. Pendientes sin conexión: ${restantes.length}.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _editarImagenMaterial({
@@ -203,13 +392,18 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Error al subir imagen del material: $e')),
+          SnackBar(
+            content: Text(
+              'Sin conexión para actualizar imagen del catálogo: $e',
+            ),
+          ),
         );
       }
     }
   }
 
   void _verImagenAmpliada(String titulo, String url) {
+    final esLocal = !url.startsWith('http://') && !url.startsWith('https://');
     showDialog(
       context: context,
       builder: (ctx) {
@@ -229,14 +423,23 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
                 const SizedBox(height: 10),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 420),
-                  child: Image.network(
-                    url,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text('No se pudo cargar la imagen.'),
-                    ),
-                  ),
+                  child: esLocal
+                      ? Image.file(
+                          File(url),
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text('No se pudo cargar la imagen local.'),
+                          ),
+                        )
+                      : Image.network(
+                          url,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text('No se pudo cargar la imagen.'),
+                          ),
+                        ),
                 ),
                 const SizedBox(height: 10),
                 TextButton(
@@ -304,10 +507,10 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
         !unidadesDisponibles.contains(unidadInicial.trim())) {
       unidadesDisponibles.add(unidadInicial.trim());
     }
-    var unidadSeleccionada = (unidadInicial != null &&
-            unidadInicial.trim().isNotEmpty)
-        ? unidadInicial.trim()
-        : unidadesDisponibles.first;
+    var unidadSeleccionada =
+        (unidadInicial != null && unidadInicial.trim().isNotEmpty)
+            ? unidadInicial.trim()
+            : unidadesDisponibles.first;
 
     final responsablesDisponibles = List<String>.from(_responsables);
     var responsableSeleccionado = responsablesDisponibles.isNotEmpty
@@ -327,13 +530,17 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
         return StatefulBuilder(
           builder: (ctx, setModalState) {
             final textoBuscadorMaterial = materialCtrl.text.trim().toLowerCase();
-            final coincidenciasMaterial = _catalogo.where((item) {
-              final nombre = (item['material'] ?? '').toString().toLowerCase();
-              final cod = (item['codigo'] ?? '').toString().toLowerCase();
-              if (textoBuscadorMaterial.isEmpty) return true;
-              return nombre.contains(textoBuscadorMaterial) ||
-                  cod.contains(textoBuscadorMaterial);
-            }).take(6).toList();
+            final coincidenciasMaterial = _catalogo
+                .where((item) {
+                  final nombre =
+                      (item['material'] ?? '').toString().toLowerCase();
+                  final cod = (item['codigo'] ?? '').toString().toLowerCase();
+                  if (textoBuscadorMaterial.isEmpty) return true;
+                  return nombre.contains(textoBuscadorMaterial) ||
+                      cod.contains(textoBuscadorMaterial);
+                })
+                .take(6)
+                .toList();
 
             Future<void> seleccionarFotoRegistro() async {
               final img = await _picker.pickImage(
@@ -433,6 +640,15 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
                 return;
               }
 
+              final rutaLimpiada =
+                  rutaCtrl.text.trim().isEmpty ? null : rutaCtrl.text.trim();
+              final respLimpiado = responsableSeleccionado.isEmpty
+                  ? null
+                  : responsableSeleccionado;
+              final obsLimpiada = observacionCtrl.text.trim().isEmpty
+                  ? null
+                  : observacionCtrl.text.trim();
+
               setModalState(() => guardando = true);
               try {
                 String? urlRegistro;
@@ -456,15 +672,9 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
                   'tipo': tipo,
                   'cantidad': cantidad,
                   'unidad': unidadSeleccionada,
-                  'ruta_destino': rutaCtrl.text.trim().isEmpty
-                      ? null
-                      : rutaCtrl.text.trim(),
-                  'responsable': responsableSeleccionado.isEmpty
-                      ? null
-                      : responsableSeleccionado,
-                  'observacion': observacionCtrl.text.trim().isEmpty
-                      ? null
-                      : observacionCtrl.text.trim(),
+                  'ruta_destino': rutaLimpiada,
+                  'responsable': respLimpiado,
+                  'observacion': obsLimpiada,
                   'imagen_url': urlRegistro,
                 });
 
@@ -485,11 +695,28 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
                     ),
                   );
                 }
-              } catch (e) {
-                setModalState(() => guardando = false);
+              } catch (_) {
+                await _encolarMovimientoOffline(
+                  material: material,
+                  tipo: tipo,
+                  cantidad: cantidad,
+                  unidad: unidadSeleccionada,
+                  rutaDestino: rutaLimpiada,
+                  responsable: respLimpiado,
+                  observacion: obsLimpiada,
+                  fotoRegistroPath: fotoRegistro?.path,
+                  fotoMaterialPath: fotoMaterial?.path,
+                  imagenMaterialActual: imagenMaterialActual,
+                );
+
+                if (ctx.mounted) Navigator.pop(ctx);
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Error al guardar: $e')),
+                    SnackBar(
+                      content: Text(
+                        'Sin internet: "$material" guardado en pendientes para sincronizar luego.',
+                      ),
+                    ),
                   );
                 }
               }
@@ -778,6 +1005,53 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
     );
   }
 
+  Widget _bannerEstadoLocal() {
+    if (!_modoOffline && _pendientesSync.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final texto = _pendientesSync.isNotEmpty
+        ? 'Pendientes por subir: ${_pendientesSync.length}${_modoOffline ? ' • Sin conexión' : ''}'
+        : 'Modo offline: mostrando datos guardados en el teléfono';
+
+    return Container(
+      width: double.infinity,
+      color: Colors.amber.shade100,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          Icon(
+            _pendientesSync.isNotEmpty
+                ? Icons.cloud_upload_outlined
+                : Icons.wifi_off,
+            size: 18,
+            color: Colors.amber.shade900,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              texto,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.amber.shade900,
+              ),
+            ),
+          ),
+          if (_pendientesSync.isNotEmpty)
+            TextButton(
+              onPressed: _sincronizando
+                  ? null
+                  : () => _sincronizarPendientes(silencioso: false),
+              child: Text(_sincronizando ? 'Subiendo...' : 'Cargar ahora'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCatalogoTab() {
     final filtrados = _catalogo.where((item) {
       if (_filtroTexto.isEmpty) return true;
@@ -791,6 +1065,7 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
 
     return Column(
       children: [
+        _bannerEstadoLocal(),
         Padding(
           padding: const EdgeInsets.all(12),
           child: TextField(
@@ -978,68 +1253,154 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
   }
 
   Widget _buildMovimientosTab() {
-    if (_movimientos.isEmpty) {
-      return const Center(child: Text('Sin movimientos registrados.'));
-    }
-
-    return RefreshIndicator(
-      onRefresh: _cargarTodo,
-      child: ListView.separated(
-        itemCount: _movimientos.length,
-        separatorBuilder: (_, __) => const Divider(height: 1),
-        itemBuilder: (context, index) {
-          final mov = _movimientos[index];
-          final tipo = mov['tipo']?.toString() ?? '';
-          final esEntrada = tipo == 'ENTRADA';
-          final material = mov['material']?.toString() ?? '';
-          final cantidad = mov['cantidad']?.toString() ?? '0';
-          final unidad = mov['unidad']?.toString() ?? '';
-          final ruta = mov['ruta_destino']?.toString();
-          final resp = mov['responsable']?.toString();
-          final imagenUrl = mov['imagen_url']?.toString() ?? '';
-
-          final detalles = [
-            if (ruta != null && ruta.isNotEmpty) 'Ruta: $ruta',
-            if (resp != null && resp.isNotEmpty) 'Resp.: $resp',
-          ].join(' • ');
-
-          return ListTile(
-            leading: imagenUrl.isNotEmpty
-                ? GestureDetector(
-                    onTap: () => _verImagenAmpliada(
-                      '$tipo • $material',
-                      imagenUrl,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.network(
-                        imagenUrl,
-                        width: 48,
-                        height: 48,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => Icon(
-                          esEntrada ? Icons.arrow_downward : Icons.arrow_upward,
-                          color: esEntrada ? Colors.green : Colors.red,
+    return Column(
+      children: [
+        _bannerEstadoLocal(),
+        Expanded(
+          child: (_pendientesSync.isEmpty && _movimientos.isEmpty)
+              ? const Center(child: Text('Sin movimientos registrados.'))
+              : RefreshIndicator(
+                  onRefresh: _cargarTodo,
+                  child: ListView(
+                    children: [
+                      if (_pendientesSync.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Pendientes por subir (${_pendientesSync.length})',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: _sincronizando
+                                    ? null
+                                    : () => _sincronizarPendientes(
+                                          silencioso: false,
+                                        ),
+                                icon: const Icon(Icons.sync, size: 18),
+                                label: Text(
+                                  _sincronizando ? 'Subiendo...' : 'Subir todo',
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                  )
-                : Icon(
-                    esEntrada ? Icons.arrow_downward : Icons.arrow_upward,
-                    color: esEntrada ? Colors.green : Colors.red,
+                        ..._pendientesSync.map((pend) {
+                          final tipo = pend['tipo']?.toString() ?? '';
+                          final esEntrada = tipo == 'ENTRADA';
+                          final material = pend['material']?.toString() ?? '';
+                          final cantidad = pend['cantidad']?.toString() ?? '0';
+                          final unidad = pend['unidad']?.toString() ?? '';
+                          final fotoLocal =
+                              pend['foto_registro_path']?.toString() ?? '';
+
+                          return ListTile(
+                            tileColor: Colors.amber.shade50,
+                            leading: fotoLocal.isNotEmpty &&
+                                    File(fotoLocal).existsSync()
+                                ? GestureDetector(
+                                    onTap: () => _verImagenAmpliada(
+                                      'Pendiente • $tipo • $material',
+                                      fotoLocal,
+                                    ),
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Image.file(
+                                        File(fotoLocal),
+                                        width: 48,
+                                        height: 48,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.cloud_queue,
+                                    color: Colors.amber,
+                                  ),
+                            title: Text('$tipo • $material'),
+                            subtitle: const Text('Guardado local (sin subir)'),
+                            trailing: Text(
+                              '${esEntrada ? '+' : '-'}$cantidad $unidad',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: esEntrada
+                                    ? Colors.green.shade700
+                                    : Colors.red.shade700,
+                              ),
+                            ),
+                          );
+                        }),
+                        const Divider(thickness: 1.5),
+                      ],
+                      ..._movimientos.map((mov) {
+                        final tipo = mov['tipo']?.toString() ?? '';
+                        final esEntrada = tipo == 'ENTRADA';
+                        final material = mov['material']?.toString() ?? '';
+                        final cantidad = mov['cantidad']?.toString() ?? '0';
+                        final unidad = mov['unidad']?.toString() ?? '';
+                        final ruta = mov['ruta_destino']?.toString();
+                        final resp = mov['responsable']?.toString();
+                        final imagenUrl = mov['imagen_url']?.toString() ?? '';
+
+                        final detalles = [
+                          if (ruta != null && ruta.isNotEmpty) 'Ruta: $ruta',
+                          if (resp != null && resp.isNotEmpty) 'Resp.: $resp',
+                        ].join(' • ');
+
+                        return ListTile(
+                          leading: imagenUrl.isNotEmpty
+                              ? GestureDetector(
+                                  onTap: () => _verImagenAmpliada(
+                                    '$tipo • $material',
+                                    imagenUrl,
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.network(
+                                      imagenUrl,
+                                      width: 48,
+                                      height: 48,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, __, ___) => Icon(
+                                        esEntrada
+                                            ? Icons.arrow_downward
+                                            : Icons.arrow_upward,
+                                        color: esEntrada
+                                            ? Colors.green
+                                            : Colors.red,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : Icon(
+                                  esEntrada
+                                      ? Icons.arrow_downward
+                                      : Icons.arrow_upward,
+                                  color: esEntrada ? Colors.green : Colors.red,
+                                ),
+                          title: Text('$tipo • $material'),
+                          subtitle: detalles.isNotEmpty ? Text(detalles) : null,
+                          trailing: Text(
+                            '${esEntrada ? '+' : '-'}$cantidad $unidad',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: esEntrada
+                                  ? Colors.green.shade700
+                                  : Colors.red.shade700,
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
                   ),
-            title: Text('$tipo • $material'),
-            subtitle: detalles.isNotEmpty ? Text(detalles) : null,
-            trailing: Text(
-              '${esEntrada ? '+' : '-'}$cantidad $unidad',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: esEntrada ? Colors.green.shade700 : Colors.red.shade700,
-              ),
-            ),
-          );
-        },
-      ),
+                ),
+        ),
+      ],
     );
   }
 
@@ -1049,6 +1410,20 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
       appBar: AppBar(
         title: const Text('Inventario Móvil'),
         actions: [
+          if (_pendientesSync.isNotEmpty)
+            TextButton.icon(
+              onPressed: _sincronizando
+                  ? null
+                  : () => _sincronizarPendientes(silencioso: false),
+              icon: _sincronizando
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.cloud_upload_outlined),
+              label: Text('${_pendientesSync.length}'),
+            ),
           IconButton(
             tooltip: 'Actualizar',
             onPressed: _cargarTodo,
@@ -1083,8 +1458,8 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _indiceTab,
         onDestinationSelected: (idx) => setState(() => _indiceTab = idx),
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.inventory_2_outlined),
             selectedIcon: Icon(Icons.inventory_2),
             label: 'Catálogo',
@@ -1092,7 +1467,9 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
           NavigationDestination(
             icon: Icon(Icons.history),
             selectedIcon: Icon(Icons.history),
-            label: 'Movimientos',
+            label: _pendientesSync.isEmpty
+                ? 'Movimientos'
+                : 'Movimientos (${_pendientesSync.length})',
           ),
         ],
       ),
