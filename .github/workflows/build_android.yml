@@ -29,16 +29,18 @@ jobs:
 
       - name: Build release APK
         run: |
-          flutter build apk --release --android-skip-build-dependency-validation || (
-            echo "=== Archivos APK encontrados ==="
-            find . -name "*.apk" -type f || true
-            echo "=== Contenido de build ==="
-            find build -maxdepth 4 2>/dev/null || true
+          flutter build apk --release --android-skip-build-dependency-validation || true
+          if [ -f "android/app/build/outputs/flutter-apk/app-release.apk" ]; then
+            mkdir -p build/app/outputs/flutter-apk
+            cp android/app/build/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/app-release.apk
+            echo "APK encontrado y copiado correctamente."
+          else
+            echo "No se encontró el APK generado."
             exit 1
-          )
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: inventario-movil-apk
-          path: build/**/*.apk
+          path: android/app/build/outputs/flutter-apk/app-release.apk
