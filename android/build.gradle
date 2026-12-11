@@ -19,13 +19,6 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
-    afterEvaluate { p ->
-        if (p.hasProperty("android")) {
-            p.android {
-                compileSdk = 37
-            }
-        }
-    }
 }
 
 tasks.register("clean", Delete) {
