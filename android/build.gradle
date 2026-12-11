@@ -5,10 +5,10 @@ allprojects {
     }
     ext {
         flutter = [
-            compileSdkVersion: 34,
-            minSdkVersion: 21,
-            targetSdkVersion: 34,
-            ndkVersion: "25.1.8937393"
+            compileSdkVersion: 37,
+            minSdkVersion: 23,
+            targetSdkVersion: 35,
+            ndkVersion: "28.2.13676358"
         ]
     }
 }
