@@ -11,24 +11,11 @@ allprojects {
             ndkVersion: "28.2.13676358"
         ]
     }
-}
-
-rootProject.buildDir = "../build"
-subprojects {
-    project.buildDir = "${rootProject.buildDir}/${project.name}"
-}
-subprojects {
-    project.evaluationDependsOn(":app")
-}
-
-tasks.register("clean", Delete) {
-    delete rootProject.buildDir
-}
-
-subprojects { sub ->
-    sub.plugins.withId("com.android.library") {
-        sub.android {
-            compileSdk = 37
+    gradle.beforeProject { project ->
+        if (project.hasProperty("android")) {
+            project.android {
+                compileSdk = 37
+            }
         }
     }
 }
