@@ -24,3 +24,11 @@ subprojects {
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
+
+subprojects { sub ->
+    sub.plugins.withId("com.android.library") {
+        sub.android {
+            compileSdk = 37
+        }
+    }
+}
