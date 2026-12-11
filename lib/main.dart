@@ -827,85 +827,143 @@ class _HomeInventarioPageState extends State<HomeInventarioPage> {
                           item['ubicacion_defecto']?.toString() ?? '';
                       final imagenUrl = item['imagen_url']?.toString() ?? '';
 
-                      return ListTile(
-                        leading: GestureDetector(
-                          onTap: () {
-                            if (imagenUrl.isNotEmpty) {
-                              _verImagenAmpliada(material, imagenUrl);
-                            } else {
-                              _editarImagenMaterial(
-                                material: material,
-                                imagenActual: imagenUrl,
-                              );
-                            }
-                          },
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: imagenUrl.isNotEmpty
-                                ? Image.network(
-                                    imagenUrl,
-                                    width: 48,
-                                    height: 48,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) =>
-                                        const SizedBox(
-                                      width: 48,
-                                      height: 48,
-                                      child: Icon(Icons.broken_image_outlined),
-                                    ),
-                                  )
-                                : Container(
-                                    width: 48,
-                                    height: 48,
-                                    color: Colors.grey.shade200,
-                                    child: const Icon(Icons.add_photo_alternate),
-                                  ),
-                          ),
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
                         ),
-                        title: Text(
-                          material,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: ubicacion.isNotEmpty
-                            ? Text('Última ruta/ubicación: $ubicacion')
-                            : const Text('Toca la foto para agregar/ver'),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
+                            GestureDetector(
+                              onTap: () {
+                                if (imagenUrl.isNotEmpty) {
+                                  _verImagenAmpliada(material, imagenUrl);
+                                } else {
+                                  _editarImagenMaterial(
+                                    material: material,
+                                    imagenActual: imagenUrl,
+                                  );
+                                }
+                              },
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: imagenUrl.isNotEmpty
+                                    ? Image.network(
+                                        imagenUrl,
+                                        width: 48,
+                                        height: 48,
+                                        fit: BoxFit.cover,
+                                        errorBuilder: (_, __, ___) =>
+                                            const SizedBox(
+                                          width: 48,
+                                          height: 48,
+                                          child: Icon(
+                                            Icons.broken_image_outlined,
+                                          ),
+                                        ),
+                                      )
+                                    : Container(
+                                        width: 48,
+                                        height: 48,
+                                        color: Colors.grey.shade200,
+                                        child: const Icon(
+                                          Icons.add_photo_alternate,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    material,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    ubicacion.isNotEmpty
+                                        ? '$ubicacion • Toca la foto para ver/editar'
+                                        : 'Toca la foto para ver/editar',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: Colors.grey.shade600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             Text(
                               '$stock $unidad',
+                              maxLines: 1,
+                              softWrap: false,
                               style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                             const SizedBox(width: 4),
                             IconButton(
-                              tooltip: 'Cambiar foto del material',
-                              icon: const Icon(Icons.image_outlined),
-                              onPressed: () => _editarImagenMaterial(
-                                material: material,
-                                imagenActual: imagenUrl,
-                              ),
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                              tooltip: 'Ver / cambiar foto',
+                              onPressed: () {
+                                if (imagenUrl.isNotEmpty) {
+                                  _verImagenAmpliada(material, imagenUrl);
+                                } else {
+                                  _editarImagenMaterial(
+                                    material: material,
+                                    imagenActual: imagenUrl,
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.image_outlined, size: 20),
                             ),
+                            const SizedBox(width: 4),
                             IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
                               tooltip: 'Registrar entrada',
-                              icon: const Icon(Icons.add_circle_outline),
                               onPressed: () => _abrirModalMovimiento(
                                 materialInicial: material,
                                 unidadInicial: unidad,
                                 imagenMaterialInicial: imagenUrl,
                                 tipoInicial: 'ENTRADA',
                               ),
+                              icon: const Icon(
+                                Icons.add_circle_outline,
+                                size: 22,
+                              ),
                             ),
+                            const SizedBox(width: 4),
                             IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
                               tooltip: 'Registrar salida',
-                              icon: const Icon(Icons.remove_circle_outline),
                               onPressed: () => _abrirModalMovimiento(
                                 materialInicial: material,
                                 unidadInicial: unidad,
                                 imagenMaterialInicial: imagenUrl,
                                 tipoInicial: 'SALIDA',
+                              ),
+                              icon: const Icon(
+                                Icons.remove_circle_outline,
+                                size: 22,
                               ),
                             ),
                           ],
